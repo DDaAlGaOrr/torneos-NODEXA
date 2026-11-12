@@ -3,6 +3,9 @@ import dotenv from 'dotenv';
 
 dotenv.config();
 
+/** Zona horaria de la liga (Culiacán / Tucson: UTC-7 sin horario de verano) */
+const DB_TIMEZONE = '-07:00';
+
 const pool = mysql.createPool({
     host: process.env.DB_HOST,
     user: process.env.DB_USER,
@@ -12,8 +15,14 @@ const pool = mysql.createPool({
     waitForConnections: true,
     connectionLimit: process.env.DB_CONNECTION_LIMIT ? parseInt(process.env.DB_CONNECTION_LIMIT) : 10,
     queueLimit: 0,
-    timezone: '-07:00',
+    timezone: DB_TIMEZONE,
 
+});
+
+// La sesión de MySQL usa la misma zona que el pool: así NOW() y CURRENT_TIMESTAMP
+// guardan la hora de la liga aunque el servidor de la base esté en UTC (p. ej. Railway).
+pool.on('connection', (connection) => {
+    connection.query(`SET time_zone = '${DB_TIMEZONE}'`);
 });
 
 export default pool;
