@@ -248,6 +248,13 @@ export async function rebuildTournament(conn: PoolConnection, tournamentId: numb
     const playerStats = await rebuildPlayerStats(conn, tournamentId);
     const sanctions = await rebuildSanctions(conn, tournamentId, rules);
     await syncRoundStatus(conn, tournamentId);
+    // En cuanto se juega el primer partido, el torneo pasa solo de borrador/inscripciones a "en curso"
+    await conn.query(
+        `UPDATE tournaments SET status = 'in_progress'
+         WHERE id = ? AND status IN ('draft', 'registration')
+           AND EXISTS (SELECT 1 FROM matches WHERE tournament_id = ? AND status IN ('in_progress', 'finished'))`,
+        [tournamentId, tournamentId]
+    );
 
     return { standings, player_stats: playerStats, sanctions };
 }

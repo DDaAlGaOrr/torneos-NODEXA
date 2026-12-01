@@ -3,6 +3,11 @@ import { AuthRequest } from '../middlewares/auth.middleware';
 import * as matchService from '../services/match.service';
 import { pickAllowed } from '../utils/fields';
 import { MATCH_UPDATABLE, FINISHED_MATCH_EDITABLE } from '../model/match.model';
+import * as matchModel from '../model/match.model';
+import { LOCKED_STATUSES } from '../model/tournament.model';
+import { getRules } from '../model/recalc.model';
+import { logAudit } from '../utils/audit';
+import { notifyChange } from '../utils/live';
 
 export const create = catchAsync(async (req: AuthRequest, res) => {
     const { tournamentId } = req.params;
@@ -60,9 +65,11 @@ export const getOne = catchAsync(async (req: AuthRequest, res) => {
     if (!detail) {
         return { code: 404, data: { message: 'Partido no encontrado' } };
     }
-    const canCapture = req.user.role === 'admin'
-        || (req.user.role === 'referee' && detail.referees.some((r: any) => Number(r.user_id) === Number(req.user.id)));
-    return { code: 200, data: { ...detail, can_capture: canCapture } };
+    // Torneo terminado, archivado o cancelado: nadie captura hasta reabrirlo
+    const locked = LOCKED_STATUSES.includes(detail.match?.tournament_status);
+    const canCapture = !locked && (req.user.role === 'admin'
+        || (req.user.role === 'referee' && detail.referees.some((r: any) => Number(r.user_id) === Number(req.user.id))));
+    return { code: 200, data: { ...detail, can_capture: canCapture, tournament_locked: locked } };
 });
 
 export const update = catchAsync(async (req: AuthRequest, res) => {
@@ -249,7 +256,22 @@ export const assignReferee = catchAsync(async (req: AuthRequest, res) => {
     }
 
     const result = await matchService.assignReferee(Number(id), Number(user_id), role.trim());
-    return { code: 201, data: result };
+    await logAudit(req.user, {
+        action: 'match.referee_assign',
+        entityType: 'match',
+        entityId: Number(id),
+        newValues: { user_id: Number(user_id), role: role.trim() },
+    });
+    notifyChange({ kind: 'match_updated', organization_id: organizationId, tournament_id: Number(tournamentId), match_id: Number(id) });
+
+    // Aviso (no bloquea): el árbitro ya tiene otro partido a esa hora
+    const match = await matchModel.findById(Number(id), Number(tournamentId));
+    let conflicts: any[] = [];
+    if (match?.scheduled_at_local) {
+        const rules = await getRules(Number(tournamentId));
+        conflicts = await matchModel.findRefereeConflicts(Number(user_id), match.scheduled_at_local, rules.match_duration_minutes, Number(id));
+    }
+    return { code: 201, data: { ...result, conflicts } };
 });
 
 export const removeReferee = catchAsync(async (req: AuthRequest, res) => {
@@ -262,7 +284,14 @@ export const removeReferee = catchAsync(async (req: AuthRequest, res) => {
     }
 
     const success = await matchService.removeReferee(Number(id), Number(userId));
-    return success
-        ? { code: 200, data: { message: 'Árbitro desasignado del partido' } }
-        : { code: 404, data: { message: 'Asignación no encontrada' } };
+    if (!success) return { code: 404, data: { message: 'Asignación no encontrada' } };
+
+    await logAudit(req.user, {
+        action: 'match.referee_remove',
+        entityType: 'match',
+        entityId: Number(id),
+        oldValues: { user_id: Number(userId) },
+    });
+    notifyChange({ kind: 'match_updated', organization_id: organizationId, tournament_id: Number(tournamentId), match_id: Number(id) });
+    return { code: 200, data: { message: 'Árbitro desasignado del partido' } };
 });

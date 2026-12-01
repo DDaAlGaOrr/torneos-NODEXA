@@ -103,19 +103,55 @@ export async function findAllByTournament(tournamentId: number) {
         `SELECT m.id, m.status, m.scheduled_at, DATE_FORMAT(m.scheduled_at, '%Y-%m-%d %H:%i') AS scheduled_local,
                 m.started_at, m.finished_at, m.score_home, m.score_away,
                 m.penalties_home, m.penalties_away, m.winner_team_id,
-                m.round_id, r.name as round_name, r.round_order, r.type as round_type, r.group_id,
-                m.home_team_id, th.name as home_team, th.logo_url as home_logo, th.primary_color as home_color,
-                m.away_team_id, ta.name as away_team, ta.logo_url as away_logo, ta.primary_color as away_color,
+                m.round_id, r.name as round_name, r.round_order, r.type as round_type, r.group_id, g.name as group_name,
+                m.home_team_id, th.name as home_team, th.short_name as home_short, th.logo_url as home_logo, th.primary_color as home_color,
+                m.away_team_id, ta.name as away_team, ta.short_name as away_short, ta.logo_url as away_logo, ta.primary_color as away_color,
                 m.field_id, f.name as field_name, f.maps_url,
                 m.next_match_id, m.next_match_position
          FROM matches m
          INNER JOIN rounds r ON m.round_id = r.id
+         LEFT JOIN \`groups\` g ON g.id = r.group_id
          LEFT JOIN teams th ON m.home_team_id = th.id
          LEFT JOIN teams ta ON m.away_team_id = ta.id
          LEFT JOIN fields f ON m.field_id = f.id
          WHERE m.tournament_id = ?
          ORDER BY r.round_order ASC, m.scheduled_at ASC`,
         [tournamentId]
+    );
+
+    // Árbitros asignados de todos los partidos del torneo, en una sola consulta
+    const [refs] = await pool.query<RowDataPacket[]>(
+        `SELECT mr.match_id, u.id AS user_id, u.name, mr.role
+         FROM match_referees mr
+         INNER JOIN matches m ON m.id = mr.match_id
+         INNER JOIN users u ON u.id = mr.user_id
+         WHERE m.tournament_id = ?
+         ORDER BY mr.role = 'principal' DESC, u.name`,
+        [tournamentId]
+    );
+    const byMatch = new Map<number, { user_id: number; name: string; role: string }[]>();
+    for (const r of refs) {
+        const list = byMatch.get(Number(r.match_id)) ?? [];
+        list.push({ user_id: Number(r.user_id), name: String(r.name), role: String(r.role) });
+        byMatch.set(Number(r.match_id), list);
+    }
+    return rows.map((r): any => ({ ...r, referees: byMatch.get(Number(r.id)) ?? [] }));
+}
+
+/** Partidos del árbitro que se empalman con `scheduledAt` (± la duración del partido), sin contar `excludeMatchId`. */
+export async function findRefereeConflicts(userId: number, scheduledAt: string, durationMinutes: number, excludeMatchId: number) {
+    const [rows] = await pool.query<RowDataPacket[]>(
+        `SELECT m.id, DATE_FORMAT(m.scheduled_at, '%Y-%m-%d %H:%i') AS scheduled_local, t.name AS tournament_name,
+                th.name AS home_team, ta.name AS away_team
+         FROM match_referees mr
+         INNER JOIN matches m ON m.id = mr.match_id
+         INNER JOIN tournaments t ON t.id = m.tournament_id
+         LEFT JOIN teams th ON th.id = m.home_team_id
+         LEFT JOIN teams ta ON ta.id = m.away_team_id
+         WHERE mr.user_id = ? AND m.id <> ? AND m.status IN ('scheduled', 'in_progress')
+           AND m.scheduled_at IS NOT NULL
+           AND ABS(TIMESTAMPDIFF(MINUTE, m.scheduled_at, ?)) < ?`,
+        [userId, excludeMatchId, scheduledAt, durationMinutes]
     );
     return rows;
 }
@@ -197,7 +233,7 @@ export async function findDetail(id: number, tournamentId: number) {
                 m.score_home, m.score_away, m.penalties_home, m.penalties_away, m.winner_team_id,
                 m.next_match_id, m.next_match_position, m.prev_match_home_id, m.prev_match_away_id,
                 m.round_id, r.name AS round_name, r.type AS round_type, g.name AS group_name,
-                t.name AS tournament_name, s.slug AS sport_slug,
+                t.name AS tournament_name, t.status AS tournament_status, s.slug AS sport_slug,
                 m.home_team_id, th.name AS home_team, th.short_name AS home_short, th.logo_url AS home_logo, th.primary_color AS home_color,
                 m.away_team_id, ta.name AS away_team, ta.short_name AS away_short, ta.logo_url AS away_logo, ta.primary_color AS away_color,
                 m.field_id, f.name AS field_name, f.location AS field_location, f.maps_url

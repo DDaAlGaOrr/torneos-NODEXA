@@ -2,6 +2,9 @@ import pool from '../conection/index';
 import { ResultSetHeader, RowDataPacket } from 'mysql2';
 import { buildSet } from '../utils/fields';
 
+/** Estatus en los que el torneo queda cerrado: no se capturan resultados ni se cambia el calendario. */
+export const LOCKED_STATUSES = ['finished', 'archived', 'cancelled'];
+
 export const TOURNAMENT_UPDATABLE = [
     'sport_id', 'category_id', 'name', 'description', 'format', 'status',
     'max_teams', 'rules_config', 'start_date', 'end_date'
@@ -73,6 +76,41 @@ export async function countConfirmedTeams(id: number) {
         [id]
     );
     return Number(rows[0].total);
+}
+
+/** Torneo con sus reglas propias (rules_config) y la configuración de la liga, para la pantalla de configuración. */
+export async function findDetail(id: number, organizationId: number) {
+    const [rows] = await pool.query<RowDataPacket[]>(
+        `${TOURNAMENT_SELECT.replace('SELECT t.id,', 'SELECT t.rules_config, o.config AS org_config, t.id,')}
+         INNER JOIN organizations o ON o.id = t.organization_id
+         WHERE t.id = ? AND t.organization_id = ?`,
+        [id, organizationId]
+    );
+    return rows[0] ?? null;
+}
+
+/** Partidos del torneo por estatus (para saber si se puede dar por terminado). */
+export async function countMatchesByStatus(id: number) {
+    const [rows] = await pool.query<RowDataPacket[]>(
+        `SELECT COUNT(*) AS total,
+                SUM(status = 'finished') AS finished,
+                SUM(status = 'cancelled') AS cancelled,
+                SUM(status = 'in_progress') AS live
+         FROM matches WHERE tournament_id = ?`,
+        [id]
+    );
+    const r = rows[0];
+    const total = Number(r.total), finished = Number(r.finished ?? 0), cancelled = Number(r.cancelled ?? 0);
+    return { total, finished, cancelled, live: Number(r.live ?? 0), pending: total - finished - cancelled };
+}
+
+/** Torneos de la liga que se recalculan cuando cambian las reglas de la liga. */
+export async function findActiveIds(organizationId: number) {
+    const [rows] = await pool.query<RowDataPacket[]>(
+        "SELECT id FROM tournaments WHERE organization_id = ? AND status NOT IN ('archived', 'cancelled')",
+        [organizationId]
+    );
+    return rows.map((r) => Number(r.id));
 }
 
 export async function countMatches(id: number) {
