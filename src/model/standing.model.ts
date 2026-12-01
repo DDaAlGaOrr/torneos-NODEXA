@@ -12,6 +12,7 @@ export async function findStandings(tournamentId: number) {
             t.id as team_id,
             t.name as team_name,
             t.short_name,
+            t.primary_color,
             t.logo_url,
             g.id as group_id,
             g.name as group_name,

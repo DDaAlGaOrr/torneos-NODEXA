@@ -5,7 +5,11 @@ import * as tournamentModel from '../model/tournament.model';
 import * as sportModel from '../model/sport.model';
 import { categoryBelongsToOrg } from '../model/team.model';
 import { pickAllowed } from '../utils/fields';
-import { TOURNAMENT_UPDATABLE } from '../model/tournament.model';
+import { LOCKED_STATUSES, TOURNAMENT_UPDATABLE } from '../model/tournament.model';
+import { rebuildTournamentStandalone } from '../model/recalc.model';
+import { parseJson, parseRulesInput, resolveRules, TIEBREAKER_LIST } from '../utils/rules';
+import { logAudit } from '../utils/audit';
+import { notifyChange } from '../utils/live';
 
 const FORMATS = ['bracket', 'groups_knockout', 'league', 'mixed'];
 const STATUSES = ['draft', 'registration', 'in_progress', 'finished', 'archived', 'cancelled'];
@@ -102,8 +106,13 @@ async function parseTournamentBody(body: any, organizationId: number, partial: b
         }
     }
 
-    if (has('rules_config')) values.rules_config = b.rules_config;
-    else if (!partial) values.rules_config = null;
+    if (has('rules_config')) {
+        const rules = parseRulesInput(b.rules_config);
+        if ('error' in rules) return { error: rules.error };
+        values.rules_config = rules.value;
+    } else if (!partial) {
+        values.rules_config = null;
+    }
 
     return { values };
 }
@@ -175,6 +184,10 @@ export const update = catchAsync(async (req: AuthRequest, res) => {
         return { code: 409, data: { message: 'El torneo ya tiene partidos; no se puede cambiar su deporte' } };
     }
 
+    // El panel cambia el estatus con PUT /tournaments/:id/status (que pide confirmar si quedan partidos);
+    // aquí se sigue aceptando por compatibilidad y queda en la bitácora igual.
+    const statusChanged = v.status !== undefined && v.status !== current.status;
+
     const success = await tournamentService.updateTournament(Number(id), organizationId, v);
 
     if (!success) {
@@ -182,7 +195,93 @@ export const update = catchAsync(async (req: AuthRequest, res) => {
         return { code: 200, data: { message: 'Sin cambios' } };
     }
 
+    const rulesChanged = 'rules_config' in v;
+    if (statusChanged) {
+        await logAudit(req.user, {
+            action: 'tournament.status',
+            entityType: 'tournament',
+            entityId: current.id,
+            oldValues: { status: current.status },
+            newValues: { status: v.status },
+        });
+    }
+    const { status: _status, ...otherFields } = v;
+    if (Object.keys(otherFields).length) {
+        await logAudit(req.user, {
+            action: rulesChanged ? 'tournament.rules' : 'tournament.update',
+            entityType: 'tournament',
+            entityId: current.id,
+            oldValues: current,
+            newValues: otherFields,
+        });
+    }
+    // Los puntos, el fair play y las sanciones dependen de las reglas: se recalcula todo el torneo
+    if (rulesChanged) await rebuildTournamentStandalone(current.id);
+    notifyChange({ kind: 'tournament', organization_id: organizationId, tournament_id: current.id });
+
     return { code: 200, data: { message: 'Torneo actualizado correctamente' } };
+});
+
+/** GET /tournaments/:id — torneo con sus reglas: las propias, las de la liga y las que aplican. */
+export const getOne = catchAsync(async (req: AuthRequest, res) => {
+    const t = await tournamentModel.findDetail(Number(req.params.id), req.user.organization_id);
+    if (!t) return { code: 404, data: { message: 'Torneo no encontrado o sin permisos' } };
+
+    const { org_config, rules_config, ...tournament } = t;
+    const ownRules = parseJson(rules_config);
+    return {
+        code: 200,
+        data: {
+            ...tournament,
+            teams_count: Number(tournament.teams_count),
+            rules_config: Object.keys(ownRules).length ? ownRules : null,
+            league_rules: resolveRules(org_config, null),
+            rules: resolveRules(org_config, rules_config),
+            tiebreaker_options: TIEBREAKER_LIST,
+            matches: await tournamentModel.countMatchesByStatus(Number(tournament.id)),
+            locked: LOCKED_STATUSES.includes(tournament.status),
+        },
+    };
+});
+
+/**
+ * PUT /tournaments/:id/status { status, force? }
+ * Terminar con partidos pendientes pide `force`. Un torneo terminado, archivado o cancelado queda cerrado:
+ * no se capturan resultados ni se cambia el calendario hasta reabrirlo (status = in_progress).
+ */
+export const changeStatus = catchAsync(async (req: AuthRequest, res) => {
+    const organizationId = req.user.organization_id;
+    const current = await tournamentModel.findBasic(Number(req.params.id), organizationId);
+    if (!current) return { code: 404, data: { message: 'Torneo no encontrado o sin permisos' } };
+
+    const status = req.body?.status;
+    if (!STATUSES.includes(status)) return bad(`Estatus inválido. Valores permitidos: ${STATUSES.join(', ')}`);
+    if (status === current.status) return { code: 200, data: { message: 'Sin cambios', status } };
+
+    const matches = await tournamentModel.countMatchesByStatus(current.id);
+    if (status === 'finished' && matches.pending > 0 && req.body?.force !== true) {
+        return {
+            code: 409,
+            data: {
+                message: `Quedan ${matches.pending} partido(s) sin jugar. Puedes terminar el torneo de todos modos.`,
+                pending: matches.pending,
+            },
+        };
+    }
+    if (status === 'archived' && matches.live > 0) {
+        return { code: 409, data: { message: 'Hay partidos en juego; finalízalos antes de archivar el torneo' } };
+    }
+
+    await tournamentService.updateTournament(current.id, organizationId, { status });
+    await logAudit(req.user, {
+        action: 'tournament.status',
+        entityType: 'tournament',
+        entityId: current.id,
+        oldValues: { status: current.status },
+        newValues: { status },
+    });
+    notifyChange({ kind: 'tournament', organization_id: organizationId, tournament_id: current.id });
+    return { code: 200, data: { message: 'Estatus actualizado', status } };
 });
 
 export const remove = catchAsync(async (req: AuthRequest, res) => {

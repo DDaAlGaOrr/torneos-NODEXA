@@ -17,7 +17,9 @@ export type LiveChangeKind =
     | 'bracket'          // cuadro generado
     | 'groups'
     | 'recalculated'
-    | 'sanction';
+    | 'sanction'
+    | 'tournament'       // estatus o reglas del torneo
+    | 'news';            // noticias del sitio público
 
 export interface LiveChange {
     kind: LiveChangeKind;

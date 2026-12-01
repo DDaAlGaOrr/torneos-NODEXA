@@ -68,6 +68,61 @@ function apply(base: TournamentRules, src: Record<string, any>): TournamentRules
     return r;
 }
 
+export const TIEBREAKER_LIST: readonly Tiebreaker[] = TIEBREAKERS;
+
+/**
+ * Valida las reglas que manda el panel (torneo o liga) y devuelve solo las que vienen, ya limpias.
+ * `null` o un objeto vacío significan "sin reglas propias" (se heredan).
+ */
+export function parseRulesInput(input: any): { error: string } | { value: Partial<TournamentRules> | null } {
+    if (input === null || input === undefined) return { value: null };
+    if (typeof input !== 'object' || Array.isArray(input)) return { error: 'Las reglas deben ser un objeto' };
+
+    const out: Partial<TournamentRules> = {};
+    const int = (v: any, min: number, max: number) =>
+        v !== '' && v !== null && typeof v !== 'boolean' && Number.isInteger(Number(v)) && Number(v) >= min && Number(v) <= max;
+
+    if (input.points !== undefined) {
+        const p = input.points;
+        if (!p || typeof p !== 'object') return { error: 'Los puntos deben indicar victoria, empate y derrota' };
+        for (const k of ['win', 'draw', 'loss'] as const) {
+            if (!int(p[k], 0, 20)) return { error: 'Los puntos por victoria, empate y derrota deben ser enteros entre 0 y 20' };
+        }
+        if (Number(p.win) < Number(p.draw) || Number(p.draw) < Number(p.loss)) {
+            return { error: 'La victoria debe dar al menos los puntos del empate, y el empate al menos los de la derrota' };
+        }
+        out.points = { win: Number(p.win), draw: Number(p.draw), loss: Number(p.loss) };
+    }
+    if (input.fair_play !== undefined) {
+        const f = input.fair_play;
+        if (!f || typeof f !== 'object' || !int(f.yellow, 0, 20) || !int(f.red, 0, 50)) {
+            return { error: 'La penalización de fair play debe ser un entero (amarilla 0–20, roja 0–50)' };
+        }
+        out.fair_play = { yellow: Number(f.yellow), red: Number(f.red) };
+    }
+    if (input.red_card_suspension_matches !== undefined) {
+        if (!int(input.red_card_suspension_matches, 0, 50)) return { error: 'Los partidos de suspensión por roja deben ser un entero entre 0 y 50' };
+        out.red_card_suspension_matches = Number(input.red_card_suspension_matches);
+    }
+    if (input.yellow_sin_bin_minutes !== undefined) {
+        if (!int(input.yellow_sin_bin_minutes, 0, 60)) return { error: 'Los minutos de descanso por amarilla deben ser un entero entre 0 y 60' };
+        out.yellow_sin_bin_minutes = Number(input.yellow_sin_bin_minutes);
+    }
+    if (input.match_duration_minutes !== undefined) {
+        if (!int(input.match_duration_minutes, 1, 300)) return { error: 'La duración del partido debe ser un entero entre 1 y 300 minutos' };
+        out.match_duration_minutes = Number(input.match_duration_minutes);
+    }
+    if (input.tiebreakers !== undefined) {
+        const t = input.tiebreakers;
+        if (!Array.isArray(t) || t.length === 0 || t.some((x: any) => !TIEBREAKERS.includes(x))) {
+            return { error: `Criterios de desempate inválidos. Valores permitidos: ${TIEBREAKERS.join(', ')}` };
+        }
+        if (new Set(t).size !== t.length) return { error: 'Los criterios de desempate no pueden repetirse' };
+        out.tiebreakers = t;
+    }
+    return { value: Object.keys(out).length ? out : null };
+}
+
 export function resolveRules(orgConfig: any, tournamentRules: any): TournamentRules {
     const org = parseJson(orgConfig);
     return apply(apply(DEFAULT_RULES, parseJson(org.rules)), parseJson(tournamentRules));

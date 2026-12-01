@@ -46,7 +46,7 @@ export async function findPlayerEvents(playerId: number) {
          ORDER BY m.scheduled_at DESC, m.id DESC, e.minute ASC`,
         [playerId, playerId, playerId, playerId]
     );
-    return rows.map(r => ({ ...r, as_assist: !!Number(r.as_assist), is_home: !!Number(r.is_home) }));
+    return rows.map((r): any => ({ ...r, as_assist: !!Number(r.as_assist), is_home: !!Number(r.is_home) }));
 }
 
 export async function findPlayerSanctions(playerId: number) {
