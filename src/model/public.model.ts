@@ -72,6 +72,27 @@ export async function findLiveMatches(tournamentIds: number[]) {
     return rows;
 }
 
+export async function findMatch(matchId: number, tournamentId: number) {
+    const [rows] = await pool.query<RowDataPacket[]>(`${MATCH_SELECT} WHERE m.id = ? AND m.tournament_id = ?`, [matchId, tournamentId]);
+    return rows[0] ?? null;
+}
+
+/** Goles y tarjetas del partido (sin incidencias internas ni datos del capturista) */
+export async function findMatchEvents(matchId: number) {
+    const [rows] = await pool.query<RowDataPacket[]>(
+        `SELECT e.id, e.event_type, e.minute, e.team_id,
+                e.player_id, p.name AS player_name, p.jersey_number,
+                e.assist_player_id, a.name AS assist_player_name
+         FROM match_events e
+         LEFT JOIN players p ON p.id = e.player_id
+         LEFT JOIN players a ON a.id = e.assist_player_id
+         WHERE e.match_id = ? AND e.event_type IN ('goal', 'own_goal', 'yellow_card', 'red_card')
+         ORDER BY e.minute IS NULL, e.minute, e.id`,
+        [matchId]
+    );
+    return rows;
+}
+
 /** Próximos partidos programados (de hoy en adelante) */
 export async function findUpcomingMatches(tournamentIds: number[], limit: number) {
     const [rows] = await pool.query<RowDataPacket[]>(

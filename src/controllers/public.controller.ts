@@ -129,6 +129,16 @@ export const tournamentStats = catchAsync(async (req: PublicRequest, res) => {
     return { code: 200, data: { scorers, assists, goalkeepers, teams, fair_play: fairPlay } };
 });
 
+/** GET /public/:slug/tournaments/:id/matches/:matchId — un partido con sus goles y tarjetas */
+export const tournamentMatch = catchAsync(async (req: PublicRequest, res) => {
+    const t = await publicModel.findVisibleTournament(Number(req.params.id), req.org.id);
+    if (!t) return notFound('Torneo no encontrado');
+    const match = await publicModel.findMatch(Number(req.params.matchId), Number(t.id));
+    if (!match) return notFound('Partido no encontrado');
+    const events = await publicModel.findMatchEvents(Number(match.id));
+    return { code: 200, data: { match, events } };
+});
+
 /** GET /public/:slug/teams/:id — equipo, plantilla, torneos y partidos */
 export const team = catchAsync(async (req: PublicRequest, res) => {
     const t = await publicModel.findTeam(Number(req.params.id), req.org.id);

@@ -14,6 +14,7 @@ league.get('/news', publicController.newsList);
 league.get('/news/:id', publicController.newsDetail);
 league.get('/tournaments/:id', publicController.tournament);
 league.get('/tournaments/:id/matches', publicController.tournamentMatches);
+league.get('/tournaments/:id/matches/:matchId', publicController.tournamentMatch);
 league.get('/tournaments/:id/bracket', publicController.tournamentBracket);
 league.get('/tournaments/:id/stats', publicController.tournamentStats);
 league.get('/teams/:id', publicController.team);
